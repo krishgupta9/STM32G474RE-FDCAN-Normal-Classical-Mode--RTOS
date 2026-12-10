@@ -29,9 +29,9 @@
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
 typedef struct{
-	uint8_t id;
+	uint32_t id;
 	uint8_t dlc;
-	uint8_t data;
+	uint8_t data[8];
 }CanMessage;
 
 /* USER CODE END PTD */
@@ -58,12 +58,20 @@ const osThreadAttr_t LPT_attributes = {
   .priority = (osPriority_t) osPriorityBelowNormal,
   .stack_size = 512 * 4
 };
+/* Definitions for MPT */
+osThreadId_t MPTHandle;
+const osThreadAttr_t MPT_attributes = {
+  .name = "MPT",
+  .priority = (osPriority_t) osPriorityNormal,
+  .stack_size = 512 * 4
+};
 /* Definitions for myBinarySem01 */
 osSemaphoreId_t myBinarySem01Handle;
 const osSemaphoreAttr_t myBinarySem01_attributes = {
   .name = "myBinarySem01"
 };
 /* USER CODE BEGIN PV */
+osMessageQueueId_t canRxQueueHandle = NULL;
 
 /* USER CODE END PV */
 
@@ -73,30 +81,40 @@ static void MX_GPIO_Init(void);
 static void MX_LPUART1_UART_Init(void);
 static void MX_FDCAN1_Init(void);
 void StartLPT(void *argument);
+void StartMPT(void *argument);
 
 /* USER CODE BEGIN PFP */
+int __io_putchar(int ch)
+{
+  HAL_UART_Transmit(&hlpuart1, (uint8_t *)&ch, 1, HAL_MAX_DELAY);
+  return ch;
+}
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 FDCAN_TxHeaderTypeDef TxHeader;
-FDCAN_RxHeaderTypeDef RxHeader;
 uint8_t				  TxData[8];
 uint8_t				  RxData[8];
 
 
-//void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
-//{
-//	if((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE)!=RESET)
-//	{
-//		if(HAL_FDCAN_GetRxMessage(hfdcan,FDCAN_RX_FIFO0,&RxHeader,RxData)!=HAL_OK)
-//		{
-//			Error_Handler();
-//		}
-//
-//	}
-//}
+void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
+{
+	if((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE)!=RESET)
+	{
+		FDCAN_RxHeaderTypeDef rxHeader;
+		CanMessage msg;
+		if(HAL_FDCAN_GetRxMessage(hfdcan,FDCAN_RX_FIFO0,&rxHeader,RxData)==HAL_OK)
+		{
+			msg.id  = rxHeader.Identifier;
+			uint32_t rawDlc = rxHeader.DataLength;
+			msg.dlc = (rawDlc > 15) ? (uint8_t)(rawDlc >> 16) : (uint8_t)rawDlc;
+			osMessageQueuePut(canRxQueueHandle, &msg, 0, 0);
+		}
+
+	}
+}
 
 /* USER CODE END 0 */
 
@@ -156,11 +174,15 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
+  canRxQueueHandle = osMessageQueueNew(16, sizeof(CanMessage), NULL);
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
   /* creation of LPT */
   LPTHandle = osThreadNew(StartLPT, NULL, &LPT_attributes);
+
+  /* creation of MPT */
+  MPTHandle = osThreadNew(StartMPT, NULL, &MPT_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -277,8 +299,8 @@ static void MX_FDCAN1_Init(void)
   sFilterConfig.IdType=FDCAN_STANDARD_ID;
   sFilterConfig.FilterIndex=0;
   sFilterConfig.FilterType=FDCAN_FILTER_MASK;
-  sFilterConfig.FilterID1=0x22;
-  sFilterConfig.FilterID2=0x22;
+  sFilterConfig.FilterID1=0x000;
+  sFilterConfig.FilterID2=0x000;
   sFilterConfig.FilterConfig=FDCAN_FILTER_TO_RXFIFO0;
 
   if(HAL_FDCAN_ConfigFilter(&hfdcan1,&sFilterConfig) !=HAL_OK)
@@ -409,6 +431,35 @@ void StartLPT(void *argument)
     osDelay(1000);
   }
   /* USER CODE END 5 */
+}
+
+/* USER CODE BEGIN Header_StartMPT */
+/**
+* @brief Function implementing the MPT thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartMPT */
+void StartMPT(void *argument)
+{
+  /* USER CODE BEGIN StartMPT */
+
+	CanMessage rxMsg;
+
+	  for(;;)
+	  {
+	    // Blocks here until a CAN frame arrives — lets StartLPT run freely
+	    if (osMessageQueueGet(canRxQueueHandle, &rxMsg, NULL, osWaitForever) == osOK)
+	    {
+	      printf("RX ID: 0x%03lX | DLC: %u | Data: ", rxMsg.id, rxMsg.dlc);
+	      for (uint8_t i = 0; i < rxMsg.dlc; i++)
+	      {
+	        printf("%02X ", rxMsg.data[i]);
+	      }
+	      printf("\r\n");
+	    }
+	  }
+  /* USER CODE END StartMPT */
 }
 
 /**
