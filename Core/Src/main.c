@@ -65,6 +65,13 @@ const osThreadAttr_t MPT_attributes = {
   .priority = (osPriority_t) osPriorityNormal,
   .stack_size = 512 * 4
 };
+/* Definitions for HPT */
+osThreadId_t HPTHandle;
+const osThreadAttr_t HPT_attributes = {
+  .name = "HPT",
+  .priority = (osPriority_t) osPriorityHigh,
+  .stack_size = 512 * 4
+};
 /* Definitions for myBinarySem01 */
 osSemaphoreId_t myBinarySem01Handle;
 const osSemaphoreAttr_t myBinarySem01_attributes = {
@@ -72,6 +79,8 @@ const osSemaphoreAttr_t myBinarySem01_attributes = {
 };
 /* USER CODE BEGIN PV */
 osMessageQueueId_t canRxQueueHandle = NULL;
+#define BAMOCAR_VDC_SCALE  31.5848f
+#define TARGET_PACK_VOLTS  12.0f
 
 /* USER CODE END PV */
 
@@ -82,6 +91,7 @@ static void MX_LPUART1_UART_Init(void);
 static void MX_FDCAN1_Init(void);
 void StartLPT(void *argument);
 void StartMPT(void *argument);
+void StartHPT(void *argument);
 
 /* USER CODE BEGIN PFP */
 int __io_putchar(int ch)
@@ -106,10 +116,13 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 		CanMessage msg;
 		if(HAL_FDCAN_GetRxMessage(hfdcan,FDCAN_RX_FIFO0,&rxHeader,msg.data)==HAL_OK)
 		{
-			msg.id  = rxHeader.Identifier;
-			uint32_t rawDlc = rxHeader.DataLength;
-			msg.dlc = (rawDlc > 15) ? (uint8_t)(rawDlc >> 16) : (uint8_t)rawDlc;
-			osMessageQueuePut(canRxQueueHandle, &msg, 0, 0);
+			if (canRxQueueHandle != NULL)
+			      {
+			        uint32_t rawDlc = rxHeader.DataLength;
+			        msg.id  = rxHeader.Identifier;
+			        msg.dlc = (rawDlc > 15) ? (uint8_t)(rawDlc >> 16) : (uint8_t)rawDlc;
+			        osMessageQueuePut(canRxQueueHandle, &msg, 0, 0);
+			      }
 		}
 
 	}
@@ -182,6 +195,9 @@ int main(void)
 
   /* creation of MPT */
   MPTHandle = osThreadNew(StartMPT, NULL, &MPT_attributes);
+
+  /* creation of HPT */
+  HPTHandle = osThreadNew(StartHPT, NULL, &HPT_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -298,8 +314,8 @@ static void MX_FDCAN1_Init(void)
   sFilterConfig.IdType=FDCAN_STANDARD_ID;
   sFilterConfig.FilterIndex=0;
   sFilterConfig.FilterType=FDCAN_FILTER_MASK;
-  sFilterConfig.FilterID1=0x000;
-  sFilterConfig.FilterID2=0x000;
+  sFilterConfig.FilterID1=0x181;
+  sFilterConfig.FilterID2=0x7FF;
   sFilterConfig.FilterConfig=FDCAN_FILTER_TO_RXFIFO0;
 
   if(HAL_FDCAN_ConfigFilter(&hfdcan1,&sFilterConfig) !=HAL_OK)
@@ -316,10 +332,10 @@ static void MX_FDCAN1_Init(void)
 	  Error_Handler();
   }
 
-  TxHeader.Identifier = 0x11;
+  TxHeader.Identifier = 0x201;
   TxHeader.IdType = FDCAN_STANDARD_ID;
   TxHeader.TxFrameType = FDCAN_DATA_FRAME;
-  TxHeader.DataLength = FDCAN_DLC_BYTES_8;
+  TxHeader.DataLength = FDCAN_DLC_BYTES_3;
   TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
   TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
   TxHeader.FDFormat = FDCAN_FD_CAN;
@@ -410,25 +426,28 @@ static void MX_GPIO_Init(void)
 void StartLPT(void *argument)
 {
   /* USER CODE BEGIN 5 */
-  /* Infinite loop */
-  for(;;)
-  {
-	  int counter =0;
-	  TxData[0] = counter++;  // Increments 0, 1, 2, 3... every second
-	      TxData[1] = 0xAA;
-	      TxData[2] = 0xBB;
-	      TxData[3] = 0xCC;
-	      TxData[4] = 0x11;
-	      TxData[5] = 0x22;
-	      TxData[6] = 0x33;
-	      TxData[7] = 0x44;
+	osDelay(200); // Let scheduler and UART settle
 
-	if(HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, TxData)!= HAL_OK)
-	{
-		Error_Handler();
-	}
-    osDelay(1000);
-  }
+	  // Request cyclic SPEED_IST (REGID 0x30) every 100 ms (0x64)
+	  TxData[0] = 0x3D;
+	  TxData[1] = 0x30;
+	  TxData[2] = 0x32;
+	  HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, TxData);
+
+	  for (;;)
+	  {
+	    // Poll KERN_STATUS (REGID 0x40) once per second (0x00 = send once)
+	    TxData[0] = 0x3D;
+	    TxData[1] = 0xEB;
+	    TxData[2] = 0x00;
+
+	    if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, TxData) != HAL_OK)
+	    {
+	      printf("TX_ERR,FIFO_FULL_OR_NO_ACK\r\n");
+	    }
+
+	    osDelay(1000);
+	  }
   /* USER CODE END 5 */
 }
 
@@ -459,6 +478,72 @@ void StartMPT(void *argument)
 	    }
 	  }
   /* USER CODE END StartMPT */
+}
+
+/* USER CODE BEGIN Header_StartHPT */
+/**
+* @brief Function implementing the HPT thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartHPT */
+void StartHPT(void *argument)
+{
+  /* USER CODE BEGIN StartHPT */
+  /* Infinite loop */
+	CanMessage rxMsg;
+
+	  printf("Time_ms,ID,DLC,REGID,Raw_Hex,Decoded_Val\r\n");
+
+	  for (;;)
+	  {
+	    if (osMessageQueueGet(canRxQueueHandle, &rxMsg, NULL, osWaitForever) == osOK)
+	    {
+	      uint32_t ts    = HAL_GetTick();
+	      uint8_t  regId = rxMsg.data[0];
+	      int16_t  val16 = (int16_t)(rxMsg.data[1] | (rxMsg.data[2] << 8));
+
+	      printf("%lu,0x%03lX,%u,0x%02X,", ts, rxMsg.id, rxMsg.dlc, regId);
+
+	      for (uint8_t i = 0; i < rxMsg.dlc; i++)
+	      {
+	        printf("%02X ", rxMsg.data[i]);
+	      }
+
+	      if (regId == 0x40)
+	      {
+	        printf(",STATUS=0x%04X\r\n", (uint16_t)val16);
+	      }
+	      else if (regId == 0xEB)
+	      {
+	        uint16_t rawV = (uint16_t)val16;
+
+	        // Float math is fine on STM32G4; only printf("%f") triggers the linker warning
+	        float vdc = (float)rawV / BAMOCAR_VDC_SCALE;
+	        float pct = (vdc / TARGET_PACK_VOLTS) * 100.0f;
+
+	        // Split into whole and fractional integers for standard printf
+	        uint32_t vdc_cV  = (uint32_t)(vdc * 100.0f); // Centivolts (e.g., 24.50 V -> 2450)
+	        uint32_t pct_x10 = (uint32_t)(pct * 10.0f);  // Tenths of % (e.g., 95.2% -> 952)
+	        uint8_t  preDone = (pct >= 95.0f) ? 1 : 0;
+
+	        printf(",RAW=%u,VDC=%lu.%02luV,PCT=%lu.%lu%%,PRECHARGE_OK=%u\r\n",
+	               rawV,
+	               vdc_cV / 100, vdc_cV % 100,
+	               pct_x10 / 10, pct_x10 % 10,
+	               preDone);
+	      }
+	      else if (regId == 0x30)
+	      {
+	        printf(",SPEED_RAW=%d\r\n", val16);
+	      }
+	      else
+	      {
+	        printf(",%d\r\n", val16);
+	      }
+	    }
+	  }
+  /* USER CODE END StartHPT */
 }
 
 /**
