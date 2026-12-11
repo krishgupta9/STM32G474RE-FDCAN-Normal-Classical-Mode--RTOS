@@ -96,7 +96,6 @@ int __io_putchar(int ch)
 /* USER CODE BEGIN 0 */
 FDCAN_TxHeaderTypeDef TxHeader;
 uint8_t				  TxData[8];
-uint8_t				  RxData[8];
 
 
 void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
@@ -105,7 +104,7 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 	{
 		FDCAN_RxHeaderTypeDef rxHeader;
 		CanMessage msg;
-		if(HAL_FDCAN_GetRxMessage(hfdcan,FDCAN_RX_FIFO0,&rxHeader,RxData)==HAL_OK)
+		if(HAL_FDCAN_GetRxMessage(hfdcan,FDCAN_RX_FIFO0,&rxHeader,msg.data)==HAL_OK)
 		{
 			msg.id  = rxHeader.Identifier;
 			uint32_t rawDlc = rxHeader.DataLength;
